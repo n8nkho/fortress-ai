@@ -1388,6 +1388,36 @@
       "agent_review_if_unmitigated": false,
       "effort": "low",
       "impact": "medium"
+    },
+    "idle_flat_deep_lag_participation": {
+      "title": "0-exit strong-tape deep lag routes to mid-lag + constructive override (no enter-tighten death spiral)",
+      "kind": "code_guard",
+      "mitigation_markers": [
+        "idle_flat_book_routes_mid_lag",
+        "constructive_tape_entry_override",
+        "si_mid_lag_participation",
+        "alpha_above_hard_threshold",
+        "cancel_stale_open_orders",
+        "broker_open_sell_backlog",
+        "deployed_guard_auto_implement_noise"
+      ],
+      "auto_tunable": {},
+      "agent_review_if_unmitigated": false,
+      "effort": "medium",
+      "impact": "high"
+    },
+    "si_intervention_portfolio_session_score": {
+      "title": "Score portfolio_session interventions via skim/infra expectancy",
+      "kind": "code_guard",
+      "mitigation_markers": [
+        "intervention_success_rate",
+        "si_intervention_recorded",
+        "portfolio_session"
+      ],
+      "auto_tunable": {},
+      "agent_review_if_unmitigated": false,
+      "effort": "low",
+      "impact": "high"
     }
   }
 }

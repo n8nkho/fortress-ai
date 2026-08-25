@@ -146,6 +146,31 @@ def _expectancy_usd(comp_metrics: dict[str, Any]) -> float | None:
     return None
 
 
+def _component_metrics_for_score(
+    metrics: dict[str, Any],
+    component: str,
+    *,
+    snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve sleeve metrics for scoring.
+
+    portfolio_session interventions have no rolling expectancy — map to skim
+    (prefer) then infra so protective participation actions remain scoreable.
+    """
+    src = snapshot if isinstance(snapshot, dict) else metrics
+    comp = str(component or "")
+    block = src.get(comp) if isinstance(src.get(comp), dict) else {}
+    if comp != "portfolio_session":
+        return block if isinstance(block, dict) else {}
+    skim = src.get("skim_swarm") if isinstance(src.get("skim_swarm"), dict) else {}
+    infra = src.get("infra_swarm") if isinstance(src.get("infra_swarm"), dict) else {}
+    if _expectancy_usd(skim) is not None or skim.get("rolling_payoff_ratio") is not None:
+        return skim
+    if _expectancy_usd(infra) is not None or infra.get("rolling_payoff_ratio") is not None:
+        return infra
+    return block if isinstance(block, dict) else {}
+
+
 def _session_key(row: dict[str, Any]) -> str:
     return str(row.get("session_date_et") or str(row.get("ts") or "")[:10])
 
@@ -230,9 +255,14 @@ def intervention_success_rate(
         comp = str(row.get("component") or "")
         action = str(row.get("action") or "")
         protective = _is_protective(action)
-        before = (row.get("metrics_snapshot") or {}).get(comp) or {}
+        snap = row.get("metrics_snapshot") if isinstance(row.get("metrics_snapshot"), dict) else {}
+        before = _component_metrics_for_score(snap, comp, snapshot=snap)
+        # When snapshot is the full metrics dict, prefer nested lookup.
+        if not before and isinstance(snap, dict):
+            before = _component_metrics_for_score(snap, comp)
+        after = _component_metrics_for_score(metrics, comp)
         before_exp = _expectancy_usd(before)
-        after_exp = _expectancy_usd(metrics.get(comp) or {})
+        after_exp = _expectancy_usd(after)
         if before_exp is not None and after_exp is not None:
             scored += 1
             if _held_or_improved(
@@ -244,7 +274,7 @@ def intervention_success_rate(
                 improved += 1
             continue
         before_pay = before.get("rolling_payoff_ratio")
-        after_pay = (metrics.get(comp) or {}).get("rolling_payoff_ratio")
+        after_pay = after.get("rolling_payoff_ratio")
         if before_pay is None or after_pay is None:
             continue
         try:

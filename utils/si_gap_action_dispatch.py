@@ -40,6 +40,10 @@ _GAP_ALIASES = {
     "classic_fill_recency": "classic_fill_recency_gap",
     "classic_fill_recency_gap": "classic_fill_recency_gap",
     "orphan_symbol_outside_universe": "orphan_symbol_outside_universe",
+    "market_relative_underperformance": "market_relative_underperformance",
+    "portfolio_session_alpha_vs_spy": "portfolio_session_alpha_vs_spy",
+    "portfolio_participation_on_strong_tape": "portfolio_participation_on_strong_tape",
+    "broker_open_sell_backlog": "broker_open_sell_backlog",
 }
 
 
@@ -142,8 +146,9 @@ def _invoke_action(action: str, meta: dict[str, Any], *, component: str) -> dict
             "denylist_thaw",
             "infra_strong_tape_soft",
             "orphan_universe_hygiene",
+            "cancel_stale_open_orders",
         ):
-            # Portfolio-level handlers — no sleeve component required.
+            # Portfolio-level / broker-ops handlers — no sleeve component required.
             try:
                 result = fn()
             except TypeError:
@@ -215,6 +220,11 @@ def _result_material(action: str, payload: dict[str, Any]) -> bool:
         # Review-only path — strong_tape alone is not a material intervention.
         # Score only when override is actively eligible to change entry behavior.
         return bool(res.get("constructive_tape_entry_override"))
+    if action == "cancel_stale_open_orders":
+        try:
+            return int(res.get("cancelled_count") or 0) > 0 or bool(res.get("ok"))
+        except (TypeError, ValueError):
+            return bool(res.get("ok"))
     return True
 
 
@@ -409,8 +419,12 @@ def ensure_effectiveness_actions(*, metrics: dict[str, Any] | None = None) -> di
                 code = str(f.get("code") or "")
                 if code == "broker_error_session_spike":
                     force.append("broker_error_session_spike")
+                if code == "broker_open_sell_backlog":
+                    force.append("broker_open_sell_backlog")
                 if code == "orphan_symbol_outside_universe":
                     force.append("orphan_symbol_outside_universe")
+                if code == "market_relative_underperformance":
+                    force.append("market_relative_underperformance")
         except Exception:
             pass
     except Exception:
