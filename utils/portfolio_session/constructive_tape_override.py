@@ -168,17 +168,23 @@ def maybe_allow_despite_underperformance(
     if float(alpha) < floor:
         return False, f"deep_alpha_floor alpha={alpha:.4f}<{floor:.4f}"
 
-    # Still worse than hard threshold but within soft band — only override on constructive tape.
     soft = soft_alpha_threshold()
-    # If alpha is better than soft threshold, gate shouldn't have blocked; no override needed.
-    if float(alpha) >= soft:
-        return False, "alpha_above_soft_threshold"
+    # Gate blocks when alpha < hard_threshold. Override covers the full
+    # floor..hard band (not only floor..soft) so mild lag on strong tape
+    # can still participate — soft remains an informational watermark.
+    if float(alpha) >= float(hard_threshold):
+        return False, "alpha_above_hard_threshold"
 
     flags = _session_context_flags(session_state)
     if not flags["strong_tape_1d"]:
         return False, "not_strong_tape"
-    if flags["participation_shortfall_exits"] <= 0:
+    # 0-exit flat books on strong tape are a participation shortfall even when
+    # the shortfall counter has not been populated yet.
+    shortfall = int(flags["participation_shortfall_exits"] or 0)
+    if shortfall <= 0 and int(flags["session_exit_count"] or 0) > 0:
         return False, "no_participation_shortfall"
+    if shortfall <= 0 and int(flags["session_exit_count"] or 0) == 0:
+        shortfall = 1  # treat idle flat as shortfall=1 for override eligibility
 
     exp = flags["session_expectancy_usd"]
     if exp is not None and exp < -0.05 and flags["session_exit_count"] >= 4:
@@ -191,12 +197,69 @@ def maybe_allow_despite_underperformance(
 
     detail = (
         f"{_MARKER} alpha={float(alpha):.4f} hard={float(hard_threshold):.4f} "
-        f"soft={soft:.4f} floor={floor:.4f} shortfall={flags['participation_shortfall_exits']} "
+        f"soft={soft:.4f} floor={floor:.4f} shortfall={shortfall} "
         f"used={used + 1}/{cap}"
     )
     record_override(alpha=float(alpha), detail=detail)
     log.info("%s tape_override %s", _MARKER, detail)
     return True, detail
+
+
+def review_entry_blocks_on_constructive_tape() -> dict[str, Any]:
+    """Gap-dispatch hook: report whether constructive-tape override is eligible.
+
+    Does not consume the daily override clip — only signals material eligibility
+    so SI can prefer participation over further tighten.
+    """
+    try:
+        from utils.market_benchmark import build_portfolio_session_metrics
+
+        port = build_portfolio_session_metrics() or {}
+    except Exception:
+        port = {}
+    try:
+        alpha = float(port.get("alpha_vs_spy_pct")) if port.get("alpha_vs_spy_pct") is not None else None
+    except (TypeError, ValueError):
+        alpha = None
+    floor = deep_alpha_floor()
+    soft = soft_alpha_threshold()
+    try:
+        hard = float(
+            port.get("market_relative_threshold_pct")
+            if port.get("market_relative_threshold_pct") is not None
+            else -0.5
+        )
+    except (TypeError, ValueError):
+        hard = -0.5
+    strong = bool(port.get("strong_tape_1d"))
+    try:
+        exits = int(port.get("session_exit_count") or 0)
+    except (TypeError, ValueError):
+        exits = 0
+    try:
+        shortfall = int(port.get("participation_shortfall_exits") or 0)
+    except (TypeError, ValueError):
+        shortfall = 0
+    eligible = bool(
+        constructive_tape_override_enabled()
+        and strong
+        and alpha is not None
+        and float(alpha) >= floor
+        and float(alpha) < hard
+        and (shortfall > 0 or exits == 0)
+    )
+    return {
+        "ok": True,
+        "constructive_tape_entry_override": eligible,
+        "alpha_vs_spy_pct": alpha,
+        "deep_floor": floor,
+        "soft_alpha": soft,
+        "hard_threshold": hard,
+        "strong_tape_1d": strong,
+        "session_exit_count": exits,
+        "participation_shortfall_exits": shortfall,
+        "marker": _MARKER,
+    }
 
 
 __all__ = [
@@ -205,5 +268,6 @@ __all__ = [
     "maybe_allow_despite_underperformance",
     "max_overrides_per_day",
     "overrides_used_today",
+    "review_entry_blocks_on_constructive_tape",
     "soft_alpha_threshold",
 ]

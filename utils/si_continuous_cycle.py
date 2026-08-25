@@ -163,6 +163,19 @@ def run_continuous_si_cycle(*, skip_code: bool = False) -> dict[str, Any]:
     out["stale_closed"] = close_stale_not_worth_open()
     out["stuck_cleared"] = clear_stuck_implementing_status()
     out["retry_reset"] = reset_retriable_blocked_auto_implement()
+    try:
+        from utils.si_recommendation_queue import reconcile_deployed_guards
+
+        out["deployed_reconciled"] = reconcile_deployed_guards({"findings": []})
+    except Exception as e:
+        out["deployed_reconciled"] = {"error": str(e)[:120]}
+
+    try:
+        from utils.si_broker_hygiene import run_broker_hygiene_cycle
+
+        out["broker_hygiene"] = run_broker_hygiene_cycle()
+    except Exception as e:
+        out["broker_hygiene"] = {"error": str(e)[:120]}
 
     try:
         from utils.integrity_diagnostics import run_integrity_scan
@@ -223,6 +236,14 @@ def run_continuous_si_cycle(*, skip_code: bool = False) -> dict[str, Any]:
         out["adaptive_si"] = run_adaptive_si_cycle(gaps=gaps)
     except Exception as e:
         out["adaptive_si"] = {"error": str(e)[:120]}
+
+    try:
+        from utils.si_gap_action_dispatch import ensure_effectiveness_actions
+
+        metrics = (out.get("capability_review") or {}).get("metrics") or {}
+        out["effectiveness_dispatch"] = ensure_effectiveness_actions(metrics=metrics or None)
+    except Exception as e:
+        out["effectiveness_dispatch"] = {"error": str(e)[:120]}
 
     try:
         from utils.performance_report import build_performance_report

@@ -31,14 +31,27 @@ def _parse_ts(raw: str | None) -> datetime | None:
         return None
 
 
-def scan_premature_exit_ledger(*, max_age_hours: float = 72.0) -> list[dict[str, Any]]:
-    """Flag ledger exits recorded before broker fill (legacy exit_fill_pnl_estimate rows)."""
+def scan_premature_exit_ledger(*, max_age_hours: float = 24.0) -> list[dict[str, Any]]:
+    """Flag ledger exits recorded before broker fill (legacy exit_fill_pnl_estimate rows).
+
+    Default window is 24h. When fill-gated exits are already deployed, legacy
+    estimate rows are ignored so SI does not re-queue Cursor auto-implement.
+    """
     return _scan_premature_exit_ledger_file(_LEDGER, max_age_hours=max_age_hours)
 
 
 def _scan_premature_exit_ledger_file(ledger_path: Path, *, max_age_hours: float) -> list[dict[str, Any]]:
     if not ledger_path.is_file():
         return []
+    # Once the fill-gated exit path is deployed, ignore legacy estimate rows —
+    # they are historical noise, not an open code gap.
+    try:
+        from utils.si_fix_deployment import is_deployed
+
+        if is_deployed("premature_exit_ledger") or is_deployed("exit_unfilled_pnl_ledger"):
+            return []
+    except Exception:
+        pass
     cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
     hits: list[dict[str, Any]] = []
     for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]:

@@ -262,12 +262,46 @@ class TestParticipationCycle(unittest.TestCase):
                     return_value={
                         "strong_tape_1d": True,
                         "alpha_vs_spy_pct": -2.0,
-                        "session_exit_count": 0,
+                        "session_exit_count": 4,
                     },
                 ):
                     out = run_participation_si_cycle()
         self.assertTrue(deep.called)
         self.assertEqual((out.get("deep_lag") or {}).get("strategy"), "deep_lag_wait")
+
+    def test_cycle_routes_idle_flat_deep_lag_to_mid(self) -> None:
+        with patch(
+            "utils.si_participation_actions.ensure_participation_policy_session",
+            return_value={"session_date_et": "2026-08-25"},
+        ):
+            with patch(
+                "utils.si_participation_actions.audit_denylist_vs_universe",
+                return_value={"ok": True},
+            ):
+                with patch(
+                    "utils.si_participation_actions.apply_mid_lag_strategy",
+                    return_value={"ok": True, "strategy": "mid_lag_focus"},
+                ) as mid:
+                    with patch(
+                        "utils.si_participation_actions.apply_deep_lag_wait_strategy"
+                    ) as deep:
+                        with patch(
+                            "utils.si_participation_actions._portfolio",
+                            return_value={
+                                "strong_tape_1d": True,
+                                "alpha_vs_spy_pct": -1.04,
+                                "session_exit_count": 0,
+                                "participation_shortfall_exits": 0,
+                            },
+                        ):
+                            out = run_participation_si_cycle()
+        self.assertFalse(deep.called)
+        self.assertTrue(mid.called)
+        self.assertEqual(
+            (out.get("deep_lag") or {}).get("skipped"),
+            "idle_flat_book_routes_mid_lag",
+        )
+        self.assertEqual((out.get("infra_soft") or {}).get("skipped"), "mid_lag_focus_active")
 
     def test_cycle_routes_mid_lag_before_soft(self) -> None:
         with patch(

@@ -277,11 +277,38 @@ def run_broker_hygiene_cycle() -> dict[str, Any]:
     out: dict[str, Any] = {"ok": True, "marker": _MARKER}
     for component in ("skim_swarm", "infra_swarm"):
         out[component] = apply_broker_error_symbol_brakes(component)
+    # Ops path for broker_open_sell_backlog — cancel stale/phantom SELLs rather
+    # than queueing Cursor rewrites of already-deployed guards.
+    try:
+        from utils.alpaca_execution import maybe_cancel_stale_open_sell_orders
+
+        cancel = maybe_cancel_stale_open_sell_orders(force=True)
+        out["cancel_stale_open_sells"] = cancel or {"skipped": "throttled"}
+        if isinstance(cancel, dict) and cancel.get("cancelled_count"):
+            out["marker"] = "broker_open_sell_backlog"
+    except Exception as e:
+        out["cancel_stale_open_sells"] = {"ok": False, "error": str(e)[:120]}
     return out
+
+
+def cancel_stale_open_sell_backlog() -> dict[str, Any]:
+    """Gap-dispatch handler for broker_open_sell_backlog."""
+    try:
+        from utils.alpaca_execution import cancel_all_stale_open_sell_orders
+
+        out = cancel_all_stale_open_sell_orders()
+        if not isinstance(out, dict):
+            out = {"ok": True, "result": out}
+        out.setdefault("marker", "broker_open_sell_backlog")
+        out.setdefault("cancel_stale_open_orders", True)
+        return out
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:160], "marker": "broker_open_sell_backlog"}
 
 
 __all__ = [
     "apply_broker_error_symbol_brakes",
+    "cancel_stale_open_sell_backlog",
     "clear_broker_side_conflicts",
     "collect_broker_error_symbols",
     "run_broker_hygiene_cycle",

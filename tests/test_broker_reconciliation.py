@@ -30,9 +30,35 @@ class TestBrokerReconciliation(unittest.TestCase):
                 encoding="utf-8",
             )
             with patch.object(br, "_LEDGER", ledger):
-                findings = br.scan_premature_exit_ledger()
+                with patch("utils.si_fix_deployment.is_deployed", return_value=False):
+                    findings = br.scan_premature_exit_ledger()
         self.assertEqual(findings[0]["code"], "premature_exit_ledger")
         self.assertIn("IWM", findings[0]["symbols"])
+
+    def test_premature_exit_ledger_silent_when_deployed(self):
+        from datetime import datetime, timezone
+
+        from utils import broker_reconciliation as br
+
+        recent = datetime.now(timezone.utc).isoformat()
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "pnl_ledger.jsonl"
+            ledger.write_text(
+                json.dumps(
+                    {
+                        "timestamp": recent,
+                        "symbol": "IWM",
+                        "pnl": 55.77,
+                        "note": "exit_fill_pnl_estimate",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(br, "_LEDGER", ledger):
+                with patch("utils.si_fix_deployment.is_deployed", return_value=True):
+                    findings = br.scan_premature_exit_ledger()
+        self.assertEqual(findings, [])
 
     def test_operator_drift_when_broker_exceeds_swarm(self):
         from utils import broker_reconciliation as br

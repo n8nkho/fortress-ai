@@ -1,7 +1,8 @@
 """SI participation policy — true SI acts on strong-tape / lag situations.
 
 Strategies (never loosens pre_trade_gate or MR rails):
-1. Deep lag (alpha << deep floor on strong tape): wait + denylist audit; no tape override.
+1. Deep lag (alpha << deep floor on strong tape, with exits): wait + denylist audit; no tape override.
+   Idle flat (0 exits, alpha just under floor from SPY rally): route mid-lag instead of enter-tighten.
 2. Mid lag (strong tape, shortfall, alpha soft but not deep): denylist audit + slight tighten; no soft.
 3. Alpha recovered: selective denylist thaw of high-rolling-expectancy universe names.
 4. Strong tape, 0 exits, not mid/deep-lagging, near-threshold scores: infra soft entry (once/session).
@@ -339,8 +340,36 @@ def audit_denylist_vs_universe() -> dict[str, Any]:
     return out
 
 
+def _idle_flat_deep_band() -> float:
+    """pp below deep floor where 0-exit strong-tape lag is treated as idle flat book."""
+    try:
+        return max(0.05, float(os.environ.get("FORTRESS_SI_IDLE_DEEP_BAND", "0.25") or 0.25))
+    except (TypeError, ValueError):
+        return 0.25
+
+
+def is_idle_flat_deep_lag(port: dict[str, Any], *, alpha_f: float | None, floor: float) -> bool:
+    """True when 'deep' lag is mostly SPY rally with a flat book (0 exits), not bleed."""
+    if alpha_f is None:
+        return False
+    try:
+        exits = int(port.get("session_exit_count") or 0)
+    except (TypeError, ValueError):
+        exits = 0
+    if exits > 0:
+        return False
+    if not bool(port.get("strong_tape_1d")):
+        return False
+    band = _idle_flat_deep_band()
+    return float(alpha_f) > (float(floor) - band)
+
+
 def apply_deep_lag_wait_strategy(*, port: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Deep alpha lag on strong tape: wait — do not force participation via override."""
+    """Deep alpha lag on strong tape: wait — do not force participation via override.
+
+    Idle flat books (0 exits, alpha just under floor from SPY rally alone) skip the
+    enter-tighten path so SI does not deepen a participation death spiral.
+    """
     if not _enabled():
         return {"skipped": "participation_policy_disabled", "marker": _MARKER_DEEP}
     ensure_participation_policy_session()
@@ -358,6 +387,18 @@ def apply_deep_lag_wait_strategy(*, port: dict[str, Any] | None = None) -> dict[
             "alpha_vs_spy_pct": alpha_f,
             "deep_floor": floor,
             "strong_tape_1d": strong,
+            "marker": _MARKER_DEEP,
+        }
+
+    if is_idle_flat_deep_lag(port, alpha_f=alpha_f, floor=floor):
+        audit = audit_denylist_vs_universe()
+        return {
+            "skipped": "idle_flat_book_routes_mid_lag",
+            "strategy": "idle_flat_deep_lag",
+            "alpha_vs_spy_pct": alpha_f,
+            "deep_floor": floor,
+            "idle_deep_band": _idle_flat_deep_band(),
+            "audit": audit,
             "marker": _MARKER_DEEP,
         }
 
@@ -418,14 +459,16 @@ def apply_deep_lag_wait_strategy(*, port: dict[str, Any] | None = None) -> dict[
             from utils.si_capability_review import collect_metrics
             from utils.si_intervention_log import record_intervention
 
+            # Score against sleeve expectancy (portfolio_session has no rolling_exp).
             record_intervention(
-                component="portfolio_session",
+                component="skim_swarm",
                 action="deep_lag_wait",
                 metrics_snapshot=collect_metrics(),
                 detail={
                     "marker": _MARKER_DEEP,
                     "alpha_vs_spy_pct": alpha_f,
                     "deep_floor": floor,
+                    "routed_component": "portfolio_session",
                     "audit": {
                         "skim_blocked": audit.get("skim_blocked_in_universe"),
                         "infra_blocked": audit.get("infra_blocked_in_universe"),
@@ -721,32 +764,36 @@ def apply_mid_lag_strategy(*, port: dict[str, Any] | None = None) -> dict[str, A
     deep = _deep_floor()
     ceil = _mid_alpha_ceiling()
     need_sf = _mid_shortfall_min()
+    force_idle = bool(port.get("_force_idle_mid_lag"))
 
     if not strong:
         return {"skipped": "not_strong_tape", "marker": _MARKER_MID}
     if alpha_f is None:
         return {"skipped": "alpha_unknown", "marker": _MARKER_MID}
-    if alpha_f <= deep:
+    if alpha_f <= deep and not force_idle:
         return {
             "skipped": "deep_lag_prefers_wait",
             "alpha_vs_spy_pct": alpha_f,
             "deep_floor": deep,
             "marker": _MARKER_MID,
         }
-    if alpha_f > ceil:
+    if alpha_f > ceil and not force_idle:
         return {
             "skipped": "alpha_not_mid_lag",
             "alpha_vs_spy_pct": alpha_f,
             "mid_alpha_ceil": ceil,
             "marker": _MARKER_MID,
         }
-    if shortfall < need_sf:
+    if shortfall < need_sf and not force_idle:
         return {
             "skipped": "shortfall_low",
             "participation_shortfall_exits": shortfall,
             "need": need_sf,
             "marker": _MARKER_MID,
         }
+    # Idle flat: treat missing shortfall as participation gap.
+    if force_idle and shortfall < need_sf:
+        shortfall = max(shortfall, need_sf)
 
     today = now().date().isoformat()
     policy = _load_policy()
@@ -1057,10 +1104,32 @@ def run_participation_si_cycle(*, metrics: dict[str, Any] | None = None) -> dict
     soft = _soft_alpha()
 
     if bool(port.get("strong_tape_1d")) and alpha_f is not None and alpha_f <= floor:
-        out["deep_lag"] = apply_deep_lag_wait_strategy(port=port)
-        out["denylist_audit"] = out["deep_lag"].get("audit") if isinstance(out["deep_lag"], dict) else None
-        out["mid_lag"] = {"skipped": "deep_lag_active"}
-        out["infra_soft"] = {"skipped": "deep_lag_blocks_soft_path"}
+        if is_idle_flat_deep_lag(port, alpha_f=alpha_f, floor=floor):
+            # 0-exit "deep" lag ≈ SPY rally with flat book — prefer mid-lag focus
+            # + denylist audit over further enter-tighten (death-spiral break).
+            out["deep_lag"] = {
+                "skipped": "idle_flat_book_routes_mid_lag",
+                "alpha_vs_spy_pct": alpha_f,
+                "deep_floor": floor,
+                "idle_deep_band": _idle_flat_deep_band(),
+                "marker": _MARKER_DEEP,
+            }
+            out["denylist_audit"] = audit_denylist_vs_universe()
+            forced = dict(port)
+            forced["_force_idle_mid_lag"] = True
+            if int(forced.get("participation_shortfall_exits") or 0) < _mid_shortfall_min():
+                forced["participation_shortfall_exits"] = _mid_shortfall_min()
+            out["mid_lag"] = apply_mid_lag_strategy(port=forced)
+            mid_ok = isinstance(out.get("mid_lag"), dict) and out["mid_lag"].get("ok")
+            if mid_ok:
+                out["infra_soft"] = {"skipped": "mid_lag_focus_active", "marker": _MARKER_INFRA}
+            else:
+                out["infra_soft"] = apply_infra_strong_tape_soft_path(port=port)
+        else:
+            out["deep_lag"] = apply_deep_lag_wait_strategy(port=port)
+            out["denylist_audit"] = out["deep_lag"].get("audit") if isinstance(out["deep_lag"], dict) else None
+            out["mid_lag"] = {"skipped": "deep_lag_active"}
+            out["infra_soft"] = {"skipped": "deep_lag_blocks_soft_path"}
     else:
         out["deep_lag"] = {"skipped": "not_deep_lag"}
         # Always reconcile denylist truth vs decision trail (env may be invisible to RTH).
@@ -1084,6 +1153,7 @@ __all__ = [
     "apply_mid_lag_strategy",
     "audit_denylist_vs_universe",
     "ensure_participation_policy_session",
+    "is_idle_flat_deep_lag",
     "maybe_thaw_denylist_on_recovery",
     "run_participation_si_cycle",
 ]
